@@ -125,3 +125,6 @@ coverage_html_report/
 aim/storage/**/*.cpp
 
 .ruff_cache
+
+.venv/
+venv*/
