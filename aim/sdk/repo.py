@@ -306,6 +306,10 @@ class Repo:
     def request_container(self, name: str, sub: str = None, *, read_only: bool, skip_read_optimization: bool = False):
         container_config = ContainerConfig(name, sub, read_only)
         container = self.container_pool.get(container_config)
+        # A still-open run already holds the writable chunk database. Reuse it so a query in
+        # this process sees values that have not been flushed to a second read-only handle.
+        if container is None and read_only and sub is not None:
+            container = self.container_pool.get(ContainerConfig(name, sub, False))
         if container is None:
             if sub is None:
                 try:
@@ -436,7 +440,10 @@ class Repo:
             :obj:`Run` object if hash is found in repository. `None` otherwise.
         """
         # TODO: [MV] optimize existence check for run
-        if run_hash is None or run_hash not in self.meta_tree.subtree('chunks').keys():
+        if run_hash is None:
+            return None
+        self._sync_index(run_hash)
+        if run_hash not in self.meta_tree.subtree('chunks').keys():
             return None
         else:
             return Run(run_hash, repo=self, read_only=True)
@@ -783,9 +790,96 @@ class Repo:
             self._remote_repo_proxy.prune()
         prune(self)
 
+    def _flush_open_container(self, container) -> None:
+        db = getattr(container, '_db', None)
+        if db is None:
+            return
+        db.flush()
+        db.flush_wal()
+
+    def _flush_run_containers(self, run_hash: str) -> None:
+        for name in ('meta', 'seqs'):
+            container = self.container_pool.get(ContainerConfig(name, run_hash, False))
+            if container is not None:
+                self._flush_open_container(container)
+
+    def _flush_index_writer(self) -> None:
+        # _get_index_container caches the writable index under this key.
+        container = self.container_pool.get(ContainerConfig('meta/index', None, True))
+        if container is not None:
+            self._flush_open_container(container)
+
+    def _drop_meta_index_reader(self) -> None:
+        # Queries keep a read-only meta/index handle. Drop it so the next read reopens
+        # the database and sees rows copied in by index_run.
+        self.container_pool.pop(ContainerConfig('meta', None, True), None)
+
+    def index_run(self, run_hash: str) -> bool:
+        """Copy one run's metadata into ``meta/index``.
+
+        ``Run.track`` writes the chunk database directly. ``get_run`` and ``query_*`` read
+        the index, which otherwise advances only while ``aim up`` is running.
+        """
+        if self.is_remote_repo or not run_hash:
+            return False
+        chunk_dir = os.path.join(self.path, 'meta', 'chunks', run_hash)
+        if not os.path.isdir(chunk_dir):
+            return False
+        try:
+            from aim.sdk.index_manager import RepoIndexManager
+
+            manager = RepoIndexManager.get_index_manager(self)
+            self._flush_run_containers(run_hash)
+            live = self.container_pool.get(ContainerConfig('meta', run_hash, False))
+            if live is not None:
+                index = self._get_index_tree('meta', 0).view(())
+                live.tree().subtree('meta').subtree('chunks').subtree(run_hash).finalize(index=index)
+                index['index_cache', run_hash] = manager._get_run_checksum(run_hash)
+            else:
+                manager.index(run_hash)
+            self._flush_index_writer()
+            self._drop_meta_index_reader()
+            return True
+        except Exception:
+            logger.warning('Failed to index run %s', run_hash, exc_info=True)
+            return False
+
+    def _sync_index(self, run_hash: str = None) -> None:
+        """Index chunk directories whose stored checksum is missing or stale."""
+        if self.is_remote_repo:
+            return
+        chunks_dir = os.path.join(self.path, 'meta', 'chunks')
+        if not os.path.isdir(chunks_dir):
+            return
+
+        from aim.sdk.index_manager import RepoIndexManager
+
+        if run_hash is None:
+            candidates = [
+                name for name in os.listdir(chunks_dir) if os.path.isdir(os.path.join(chunks_dir, name))
+            ]
+        elif os.path.isdir(os.path.join(chunks_dir, run_hash)):
+            candidates = [run_hash]
+        else:
+            return
+        if not candidates:
+            return
+
+        manager = RepoIndexManager.get_index_manager(self)
+        index_db = self.request_tree('meta', read_only=True)
+        stale = [
+            name
+            for name in candidates
+            if name not in manager._corrupted_runs and manager._is_run_index_outdated(name, index_db)
+        ]
+        for name in stale:
+            self.index_run(name)
+
     def _prepare_runs_cache(self):
         if self.is_remote_repo:
             return
+
+        self._sync_index()
 
         db = self.structured_db
         cache_name = 'runs_cache'

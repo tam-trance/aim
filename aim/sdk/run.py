@@ -109,6 +109,10 @@ class BasicRunAutoClean(AutoClean['BasicRun']):
             self._heartbeat.stop()
         if self._checkins is not None:
             self._checkins.close()
+        # Publish this run into the repo index before the chunk database is closed.
+        # Queries and get_run read meta/index, which aim up maintains in the background.
+        if not self.repo.is_remote_repo:
+            self.repo.index_run(self.hash)
         if self._lock:
             self._lock.release()
 
@@ -185,10 +189,16 @@ class StructuredRunMixin:
 
         :getter: Returns run finalization time.
         """
+        # close() drops the run trees after writing end_time. Keep the value readable.
+        meta_run_tree = getattr(self, 'meta_run_tree', None)
+        if meta_run_tree is None:
+            return getattr(self, '_closed_end_time', None)
         try:
-            return self.meta_run_tree['end_time']
+            return meta_run_tree['end_time']
         except KeyError:
             # run saved with old version. fallback to sqlite data
+            if getattr(self, '_props', None) is None:
+                return getattr(self, '_closed_end_time', None)
             return self.props.end_time
 
     @property
@@ -269,6 +279,7 @@ class BasicRun(BaseRun, StructuredRunMixin):
         force_resume: bool = False,
     ):
         self._resources: Optional[BasicRunAutoClean] = None
+        self._closed_end_time = None
         super().__init__(run_hash, repo=repo, read_only=read_only, force_resume=force_resume)
 
         self.meta_attrs_tree: TreeView = self.meta_tree.subtree('attrs')
@@ -717,6 +728,12 @@ class BasicRun(BaseRun, StructuredRunMixin):
         if self._resources is None:
             return
         self._resources.close()
+        meta_run_tree = getattr(self, 'meta_run_tree', None)
+        if meta_run_tree is not None:
+            try:
+                self._closed_end_time = meta_run_tree['end_time']
+            except KeyError:
+                pass
         self._tracker.sequence_infos.clear()
         # de-reference trees and other resources
         del self._resources

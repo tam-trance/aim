@@ -213,7 +213,7 @@ class RunImagesURIBulkLoadApi(RunImagesTestBase):
     @parameterized.expand([(1,), (5,), (10,)])
     def test_images_uri_bulk_load_api(self, uri_count):
         # take random N URIs
-        uris = random.sample(self.uri_map.keys(), uri_count)
+        uris = random.sample(list(self.uri_map), uri_count)
 
         client = self.client
         response = client.post('/api/runs/images/get-batch', json=uris)

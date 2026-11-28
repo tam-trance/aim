@@ -49,7 +49,7 @@ class TestRunSequenceHomogeneousValues(TestBase):
         run = Run(system_tracking_interval=None)
         run_hash = run.hash
         run.track(1.0, name='numbers', context={})
-        run.finalize()
+        run.close()
         del run
 
         new_run = Run(run_hash=run_hash, system_tracking_interval=None)

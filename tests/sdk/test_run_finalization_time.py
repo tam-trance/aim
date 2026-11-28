@@ -39,7 +39,7 @@ class TestRunFinalizedAt(TestBase):
         for i in range(10):
             run.track(i, name='seq')
         self.assertIsNone(run.end_time)
-        run.finalize()
+        run.close()
         self.assertIsNotNone(run.end_time)
 
 

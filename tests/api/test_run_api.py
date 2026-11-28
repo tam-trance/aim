@@ -5,7 +5,7 @@ from aim.sdk.run import Run
 from aim.storage.treeutils import decode_tree
 from parameterized import parameterized
 from tests.base import ApiTestBase, PrefilledDataApiTestBase
-from tests.utils import decode_encoded_tree_stream
+from tests.utils import decode_encoded_tree_stream, full_class_name
 
 
 class TestRunApi(PrefilledDataApiTestBase):
@@ -100,11 +100,23 @@ class TestRunApi(PrefilledDataApiTestBase):
                 self.assertAlmostEqual(0.99, array[step_count - 1])
                 self.assertEqual(step_count, len(array))
 
+    def _prefilled_run_hashes(self, count):
+        # The test repo is shared by the whole session, so the first runs from
+        # iter_runs() belong to earlier tests. Select this class's own runs.
+        testcase = full_class_name(type(self))
+        run_hashes = []
+        for run in self.repo.iter_runs():
+            if run.get('testcase') != testcase:
+                continue
+            run_hashes.append(run.hash)
+            if len(run_hashes) == count:
+                break
+        self.assertEqual(count, len(run_hashes))
+        return run_hashes
+
     def test_search_aligned_metrics_api(self):
         client = self.client
-        run_hashes = []
-        for run, _ in zip(self.repo.iter_runs(), range(2)):
-            run_hashes.append(run.hash)
+        run_hashes = self._prefilled_run_hashes(2)
 
         response = client.post(
             '/api/runs/search/metric/align/',
