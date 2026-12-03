@@ -8,9 +8,17 @@ logger = logging.getLogger(__name__)
 
 
 def get_installed_packages():
-    import pkg_resources
+    import re
+    from importlib.metadata import distributions
 
-    packages = {i.key: i.version for i in pkg_resources.working_set}
+    packages = {}
+    for dist in distributions():
+        name = dist.metadata['Name']
+        if not name:
+            continue
+        # Match the names pkg_resources.working_set used to record.
+        key = re.sub('[^A-Za-z0-9.]+', '-', name).lower()
+        packages[key] = dist.version
 
     return packages
 
