@@ -1,5 +1,4 @@
 absl-py==2.5.1
--e git+ssh://git@github.com/tam-trance/aim.git@4f44cfce037d45de964d2bc841c1aace7a3544d9#egg=aim
 aim-ui==3.29.1
 aimrecords==0.0.7
 aimrocks==0.5.2
